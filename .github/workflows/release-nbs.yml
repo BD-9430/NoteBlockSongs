@@ -1,0 +1,64 @@
+name: Release song library
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "nbs/**"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Archive existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(gh release list --limit 200 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft | not) | select(.isPrerelease | not) | .tagName')
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "No release to archive."
+            exit 0
+          fi
+          for tag in "${tags[@]}"; do
+            name=$(gh release view "$tag" --json name --jq .name)
+            body=$(gh release view "$tag" --json body --jq .body)
+            case "$name" in
+              "[Archived]"*) archived_name="$name" ;;
+              *) archived_name="[Archived] $name" ;;
+            esac
+            printf '%s\n\n%s\n' "This release is archived. The latest release has the current song library." "$body" > archived-notes.md
+            gh release edit "$tag" \
+              --prerelease \
+              --title "$archived_name" \
+              --notes-file archived-notes.md
+          done
+
+      - name: Pack the song library
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip -r NoteBlockSongs.zip nbs
+          find nbs -name '*.nbs' | wc -l > song-count.txt
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(cat song-count.txt)
+          tag="songs-${GITHUB_RUN_NUMBER}"
+          printf '%s\n' "Current NoteBlock song library: ${count} .nbs files in nbs/." > release-notes.md
+          gh release create "$tag" NoteBlockSongs.zip \
+            --target "${GITHUB_SHA}" \
+            --title "Song library (${count} songs)" \
+            --notes-file release-notes.md \
+            --latest
